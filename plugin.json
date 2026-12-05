@@ -1,0 +1,17 @@
+{
+  "name": "win-computer-use",
+  "displayName": "Windows Computer Use",
+  "version": "0.1.0",
+  "description": "Native C# (.NET 10) Windows desktop automation MCP server & skill with per-window occluded capture, UI Automation tree indexing, human-like Bezier cursor glide, hard safety guardrails, and an Esc-to-cancel HUD overlay.",
+  "author": {
+    "name": "nqd2",
+    "url": "https://github.com/nqd2"
+  },
+  "homepage": "https://github.com/nqd2/computer-use",
+  "repository": "https://github.com/nqd2/computer-use",
+  "suggestedPrompts": [
+    "Open Notepad and draft a short meeting summary for me",
+    "List my currently open desktop windows and inspect the active app",
+    "Use Calculator to compute an expression and show me the result"
+  ]
+}

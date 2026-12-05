@@ -1,0 +1,13 @@
+{
+  "name": "win-computer-use",
+  "version": "0.1.0",
+  "description": "Native C# (.NET 10) Windows desktop automation MCP server & skill with occluded window capture, UI Automation indexing, smooth Bezier cursor glide, hard safety guardrails, and an Esc-to-cancel HUD overlay.",
+  "author": {
+    "name": "nqd2",
+    "url": "https://github.com/nqd2"
+  },
+  "homepage": "https://github.com/nqd2/computer-use",
+  "repository": "https://github.com/nqd2/computer-use",
+  "license": "MIT",
+  "skills": "./skills/"
+}

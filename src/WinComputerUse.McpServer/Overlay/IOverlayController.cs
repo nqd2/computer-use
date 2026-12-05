@@ -1,0 +1,13 @@
+using WinComputerUse.McpServer.Models;
+
+namespace WinComputerUse.McpServer.Overlay;
+
+public interface IOverlayController : IDisposable
+{
+    bool IsCancelled { get; }
+    void ShowForWindow(WindowDetails window);
+    void UpdateCursorPosition(int screenX, int screenY);
+    void ShowClickRipple(int screenX, int screenY);
+    void ResetCancellation();
+    void Hide();
+}
