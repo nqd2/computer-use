@@ -7,6 +7,45 @@ description: Control native Windows desktop applications using the win-computer-
 
 Use this skill to automate native Microsoft Windows desktop applications cleanly and reliably via the `win-computer-use` MCP server.
 
+## First-Time Setup (If MCP Server Is Not Installed Yet)
+
+If the `win-computer-use` MCP tools are not yet registered in your agent environment, install the pre-built self-contained Windows executable from the latest GitHub Release (no .NET SDK required):
+
+1. **Download the executable to the standard binary path** (`$env:USERPROFILE\.win-computer-use\bin\WinComputerUse.McpServer.exe`):
+
+   ```powershell
+   $binDir = "$env:USERPROFILE\.win-computer-use\bin"
+   New-Item -ItemType Directory -Path $binDir -Force | Out-Null
+   Invoke-WebRequest -Uri "https://github.com/nqd2/computer-use/releases/latest/download/WinComputerUse.McpServer.exe" `
+     -OutFile "$binDir\WinComputerUse.McpServer.exe"
+   ```
+
+   *(Optional: verify integrity against `https://github.com/nqd2/computer-use/releases/latest/download/SHA256SUMS.txt` using `Get-FileHash`.)*
+
+2. **Register the MCP server in your agent**:
+   - **Claude Code**:
+     ```powershell
+     claude mcp add win-computer-use -e WIN_CUA_AGENT_NAME=Claude -- "$env:USERPROFILE\.win-computer-use\bin\WinComputerUse.McpServer.exe"
+     ```
+   - **Antigravity / Cursor / Windsurf / VS Code / Generic MCP** — add to your client's `mcp_config.json` / `mcp.json`:
+     ```json
+     {
+       "mcpServers": {
+         "win-computer-use": {
+           "command": "C:\\Users\\<YOUR_USER>\\.win-computer-use\\bin\\WinComputerUse.McpServer.exe",
+           "args": [],
+           "env": {
+             "WIN_CUA_AGENT_NAME": "AI"
+           }
+         }
+       }
+     }
+     ```
+   - Or run the one-line universal installer:
+     ```powershell
+     irm https://raw.githubusercontent.com/nqd2/computer-use/main/scripts/install.ps1 | iex
+     ```
+
 ## Core Workflow: Observe → Act → Refresh
 
 1. **Discover & Select Target Window**

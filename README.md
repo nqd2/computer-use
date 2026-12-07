@@ -55,49 +55,56 @@ flowchart LR
 
 ## Requirements
 
-- **Windows 10 (19041+) or Windows 11**
-- **[.NET 10 SDK](https://dotnet.microsoft.com/download)** (to build from source)
+- **Windows 10 (19041+) or Windows 11** (`win-x64`)
+- **No .NET SDK required** when using the pre-built self-contained GitHub Release executable (`WinComputerUse.McpServer.exe`)
+- *Optional*: [.NET 10 SDK](https://dotnet.microsoft.com/download) only if building from source or using the lightweight framework-dependent `.zip`
 
 ---
 
 ## Installation (Any Agent)
 
-Clone the repository:
+### Option 1: One-Line Installer (Recommended — No .NET SDK Required)
+
+Downloads the latest pre-built `WinComputerUse.McpServer.exe` into `$env:USERPROFILE\.win-computer-use\bin\` and installs `SKILL.md`:
+
+```powershell
+irm https://raw.githubusercontent.com/nqd2/computer-use/main/scripts/install.ps1 | iex
+```
+
+Or clone and target a specific agent:
 
 ```powershell
 git clone https://github.com/nqd2/computer-use.git
 cd computer-use
+
+.\scripts\install.ps1 -Agent antigravity   # Installs full Antigravity plugin bundle
+.\scripts\install.ps1 -Agent claude        # Installs Claude skill + prints `claude mcp add`
+.\scripts\install.ps1 -Agent cursor        # Installs Cursor skill + prints mcp.json snippet
+.\scripts\install.ps1 -Agent windsurf      # Prints Windsurf mcp_config.json snippet
+.\scripts\install.ps1 -Agent vscode        # Prints VS Code mcp.json snippet
+.\scripts\install.ps1 -Agent generic       # Prints generic MCP JSON snippet
 ```
 
-### Option 1: Universal Installer Script (Recommended)
+> Flags:
+> - `-FrameworkDependent`: downloads the lightweight ~6 MB `.zip` instead of the self-contained `.exe` (requires .NET 10 Desktop Runtime).
+> - `-FromSource`: compiles locally from C# source with `.NET 10 SDK`.
 
-Run `scripts/install.ps1` for your agent:
-
-```powershell
-# Antigravity (installs full plugin bundle into ~/.gemini/config/plugins/win-computer-use)
-.\scripts\install.ps1 -Agent antigravity
-
-# Claude Code (builds binary, installs ~/.claude/skills/win-computer-use, prints claude mcp add command)
-.\scripts\install.ps1 -Agent claude
-
-# Cursor (builds binary, installs ~/.cursor/skills/win-computer-use, prints ~/.cursor/mcp.json snippet)
-.\scripts\install.ps1 -Agent cursor
-
-# Windsurf / VS Code / Any Generic MCP Client
-.\scripts\install.ps1 -Agent windsurf
-.\scripts\install.ps1 -Agent vscode
-.\scripts\install.ps1 -Agent generic
-```
-
-> Add `-SelfContained` if you want a standalone `win-x64` build that doesn't require the .NET Desktop Runtime on target machines.
-
-### Option 2: Install the Skill via `skills` CLI
+### Option 2: Install Skill via `skills` CLI + Pre-Built `.exe`
 
 ```bash
 npx skills add nqd2/computer-use
 ```
 
-Then build the MCP binary (`dotnet publish src/WinComputerUse.McpServer -c Release -o ~/.win-computer-use/bin`) and add the MCP server entry to your client:
+Then download the pre-built executable from [GitHub Releases](https://github.com/nqd2/computer-use/releases/latest) (the bundled `SKILL.md` also guides your agent through this automatically):
+
+```powershell
+$binDir = "$env:USERPROFILE\.win-computer-use\bin"
+New-Item -ItemType Directory -Path $binDir -Force | Out-Null
+Invoke-WebRequest -Uri "https://github.com/nqd2/computer-use/releases/latest/download/WinComputerUse.McpServer.exe" `
+  -OutFile "$binDir\WinComputerUse.McpServer.exe"
+```
+
+Register it in your MCP client config:
 
 ```json
 {

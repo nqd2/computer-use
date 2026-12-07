@@ -1,0 +1,106 @@
+name: Release Windows Computer Use
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.1.0)"
+        required: true
+        default: "v0.1.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Run unit tests
+        run: dotnet test WinComputerUse.slnx -c Release
+
+      - name: Publish self-contained single-file executable (win-x64)
+        run: |
+          dotnet publish src/WinComputerUse.McpServer/WinComputerUse.McpServer.csproj `
+            -c Release `
+            -r win-x64 `
+            --self-contained true `
+            -p:PublishSingleFile=true `
+            -p:IncludeNativeLibrariesForSelfExtract=true `
+            -p:EnableCompressionInSingleFile=true `
+            -p:DebugType=none `
+            -p:DebugSymbols=false `
+            -o dist/single-file
+
+      - name: Publish framework-dependent bundle (win-x64)
+        run: |
+          dotnet publish src/WinComputerUse.McpServer/WinComputerUse.McpServer.csproj `
+            -c Release `
+            -r win-x64 `
+            --no-self-contained `
+            -p:DebugType=none `
+            -p:DebugSymbols=false `
+            -o dist/framework-dependent
+
+      - name: Smoke-test self-contained executable
+        shell: pwsh
+        run: |
+          $exe = "dist/single-file/WinComputerUse.McpServer.exe"
+          $psi = New-Object System.Diagnostics.ProcessStartInfo
+          $psi.FileName = (Resolve-Path $exe).Path
+          $psi.UseShellExecute = $false
+          $psi.RedirectStandardInput = $true
+          $psi.RedirectStandardOutput = $true
+          $psi.RedirectStandardError = $true
+          $psi.CreateNoWindow = $true
+          $p = [System.Diagnostics.Process]::Start($psi)
+          $p.StandardInput.WriteLine('{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}')
+          $p.StandardInput.WriteLine('{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}')
+          $p.StandardInput.Close()
+          $stdout = $p.StandardOutput.ReadToEnd()
+          $stderr = $p.StandardError.ReadToEnd()
+          $p.WaitForExit(15000) | Out-Null
+          if ($p.ExitCode -ne 0) {
+            throw "Smoke test failed with exit code $($p.ExitCode): $stderr"
+          }
+          $lines = $stdout -split "`r?`n" | Where-Object { $_.Trim() -ne "" }
+          if ($lines.Count -lt 2) {
+            throw "Expected 2 JSON-RPC responses, got $($lines.Count)"
+          }
+          $tools = ($lines[1] | ConvertFrom-Json).result.tools.Count
+          Write-Host "Smoke test passed: $tools MCP tools registered."
+
+      - name: Package release assets and generate SHA256SUMS.txt
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path dist/release -Force | Out-Null
+          Copy-Item "dist/single-file/WinComputerUse.McpServer.exe" "dist/release/WinComputerUse.McpServer.exe" -Force
+          Compress-Archive -Path "dist/framework-dependent/*" -DestinationPath "dist/release/win-computer-use-framework-dependent-win-x64.zip" -Force
+
+          $hashes = Get-ChildItem "dist/release" -File | Sort-Object Name | ForEach-Object {
+            $h = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$h  $($_.Name)"
+          }
+          Set-Content -Path "dist/release/SHA256SUMS.txt" -Value ($hashes -join "`n") -Encoding UTF8
+          Get-Content "dist/release/SHA256SUMS.txt"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          name: "Windows Computer Use ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
+          generate_release_notes: true
+          files: |
+            dist/release/WinComputerUse.McpServer.exe
+            dist/release/win-computer-use-framework-dependent-win-x64.zip
+            dist/release/SHA256SUMS.txt
