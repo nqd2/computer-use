@@ -1,8 +1,11 @@
 <Solution>
   <Folder Name="/src/">
+    <Project Path="src/ComputerUse.Core/ComputerUse.Core.csproj" />
     <Project Path="src/WinComputerUse.McpServer/WinComputerUse.McpServer.csproj" />
+    <Project Path="src/LinuxComputerUse.McpServer/LinuxComputerUse.McpServer.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/WinComputerUse.Tests/WinComputerUse.Tests.csproj" />
+    <Project Path="tests/ComputerUse.Core.Tests/ComputerUse.Core.Tests.csproj" />
   </Folder>
 </Solution>

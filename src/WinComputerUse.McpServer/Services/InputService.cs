@@ -1,23 +1,24 @@
 using System.Runtime.InteropServices;
 using System.Windows.Automation;
-using WinComputerUse.McpServer.Models;
+using ComputerUse.Core.Abstractions;
+using ComputerUse.Core.Models;
+using ComputerUse.Core.Overlay;
+using ComputerUse.Core.Services;
+using ComputerUse.Core.State;
 using WinComputerUse.McpServer.Native;
-using WinComputerUse.McpServer.Overlay;
-using WinComputerUse.McpServer.Safety;
-using WinComputerUse.McpServer.State;
 
 namespace WinComputerUse.McpServer.Services;
 
-public sealed class InputService
+public sealed class InputService : IInputService
 {
-    private readonly WindowManager _windows;
-    private readonly SafetyGuard _safety;
+    private readonly IWindowManager _windows;
+    private readonly ISafetyGuard _safety;
     private readonly SessionStateStore _state;
     private readonly IOverlayController _overlay;
 
     public InputService(
-        WindowManager windows,
-        SafetyGuard safety,
+        IWindowManager windows,
+        ISafetyGuard safety,
         SessionStateStore state,
         IOverlayController overlay)
     {
@@ -35,13 +36,15 @@ public sealed class InputService
         string? screenshotId = null,
         string mouseButton = "left",
         int clickCount = 1,
-        bool markStale = true)
+        bool markStale = true,
+        bool transitionToThinking = true)
     {
         ThrowIfCancelled();
         var win = _windows.ActivateWindow(windowId);
         _overlay.ShowForWindow(win);
 
         int screenX, screenY;
+        string? elementName = null;
         if (elementIndex.HasValue)
         {
             var snap = RequireFreshSnapshot(windowId);
@@ -49,6 +52,7 @@ public sealed class InputService
             {
                 throw new InvalidOperationException($"Element index {elementIndex.Value} not found in latest accessibility snapshot. Call get_window_state(include_text: true) to refresh.");
             }
+            elementName = el.Name;
 
             // If it's a single left click and element supports InvokePattern cleanly, still prefer coordinate click if visible,
             // falling back to InvokePattern if occluded or zero bounds.
@@ -58,10 +62,12 @@ public sealed class InputService
                 screenY = el.ScreenY;
             }
             else if (clickCount == 1 && mouseButton.StartsWith("l", StringComparison.OrdinalIgnoreCase) &&
-                     el.Element != null && el.Element.TryGetCurrentPattern(InvokePattern.Pattern, out var invObj) && invObj is InvokePattern inv)
+                     el.NativeElement is AutomationElement uiaEl && uiaEl.TryGetCurrentPattern(InvokePattern.Pattern, out var invObj) && invObj is InvokePattern inv)
             {
+                _overlay.SetActionLabel(ActionLabelFormatter.FormatClick(mouseButton, clickCount, elementName));
                 inv.Invoke();
-                _state.MarkStale(windowId);
+                if (markStale) _state.MarkStale(windowId);
+                if (transitionToThinking) _overlay.SetThinking(immediate: false);
                 return;
             }
             else
@@ -83,6 +89,7 @@ public sealed class InputService
         var (downFlag, upFlag) = ResolveMouseButtons(mouseButton);
         int count = Math.Clamp(clickCount, 1, 3);
 
+        _overlay.SetActionLabel(ActionLabelFormatter.FormatClick(mouseButton, count, elementName));
         SmoothMoveMouse(screenX, screenY);
         Thread.Sleep(20);
         _overlay.ShowClickRipple(screenX, screenY);
@@ -97,6 +104,7 @@ public sealed class InputService
         }
 
         if (markStale) _state.MarkStale(windowId);
+        if (transitionToThinking) _overlay.SetThinking(immediate: false);
     }
 
     public void MoveMouse(
@@ -104,13 +112,15 @@ public sealed class InputService
         int? elementIndex = null,
         double? x = null,
         double? y = null,
-        string? screenshotId = null)
+        string? screenshotId = null,
+        bool transitionToThinking = true)
     {
         ThrowIfCancelled();
         var win = _windows.ActivateWindow(windowId);
         _overlay.ShowForWindow(win);
 
         int screenX, screenY;
+        string? elementName = null;
         if (elementIndex.HasValue)
         {
             var snap = RequireFreshSnapshot(windowId);
@@ -122,6 +132,7 @@ public sealed class InputService
             {
                 throw new InvalidOperationException($"Element [{elementIndex.Value}] has no hoverable screen coordinates.");
             }
+            elementName = el.Name;
             screenX = el.ScreenX;
             screenY = el.ScreenY;
         }
@@ -135,16 +146,24 @@ public sealed class InputService
         }
 
         EnsurePointBelongsToWindow(win, screenX, screenY);
+        _overlay.SetActionLabel(ActionLabelFormatter.FormatHover(elementName));
         SmoothMoveMouse(screenX, screenY);
+        if (transitionToThinking) _overlay.SetThinking(immediate: false);
     }
 
-    public void TypeText(long windowId, string text, bool markStale = true)
+    public void TypeText(long windowId, string text, bool markStale = true, bool transitionToThinking = true)
     {
         ThrowIfCancelled();
         var win = _windows.ActivateWindow(windowId);
         _overlay.ShowForWindow(win);
 
-        if (string.IsNullOrEmpty(text)) return;
+        if (string.IsNullOrEmpty(text))
+        {
+            if (transitionToThinking) _overlay.SetThinking(immediate: false);
+            return;
+        }
+
+        _overlay.SetActionLabel(ActionLabelFormatter.FormatTypeText(text));
 
         foreach (char ch in text)
         {
@@ -193,9 +212,10 @@ public sealed class InputService
         }
 
         if (markStale) _state.MarkStale(windowId);
+        if (transitionToThinking) _overlay.SetThinking(immediate: false);
     }
 
-    public void PressKey(long windowId, string keyChord, bool markStale = true)
+    public void PressKey(long windowId, string keyChord, bool markStale = true, bool transitionToThinking = true)
     {
         ThrowIfCancelled();
         _safety.ValidateKeyChord(keyChord);
@@ -203,6 +223,7 @@ public sealed class InputService
 
         var win = _windows.ActivateWindow(windowId);
         _overlay.ShowForWindow(win);
+        _overlay.SetActionLabel(ActionLabelFormatter.FormatPressKey(keyChord));
 
         // Press all keys down in order, then release in reverse order
         for (int i = 0; i < keys.Count; i++)
@@ -219,9 +240,10 @@ public sealed class InputService
         }
 
         if (markStale) _state.MarkStale(windowId);
+        if (transitionToThinking) _overlay.SetThinking(immediate: false);
     }
 
-    public void Scroll(long windowId, double x, double y, int scrollX, int scrollY, string? screenshotId = null, bool markStale = true)
+    public void Scroll(long windowId, double x, double y, int scrollX, int scrollY, string? screenshotId = null, bool markStale = true, bool transitionToThinking = true)
     {
         ThrowIfCancelled();
         var win = _windows.ActivateWindow(windowId);
@@ -230,6 +252,7 @@ public sealed class InputService
         var (screenX, screenY) = MapWindowPointToScreen(win, x, y, screenshotId);
         EnsurePointBelongsToWindow(win, screenX, screenY);
 
+        _overlay.SetActionLabel(ActionLabelFormatter.FormatScroll(scrollX, scrollY));
         SmoothMoveMouse(screenX, screenY);
         Thread.Sleep(20);
 
@@ -246,9 +269,10 @@ public sealed class InputService
         }
 
         if (markStale) _state.MarkStale(windowId);
+        if (transitionToThinking) _overlay.SetThinking(immediate: false);
     }
 
-    public void Drag(long windowId, double fromX, double fromY, double toX, double toY, string? screenshotId = null, bool markStale = true)
+    public void Drag(long windowId, double fromX, double fromY, double toX, double toY, string? screenshotId = null, bool markStale = true, bool transitionToThinking = true)
     {
         ThrowIfCancelled();
         var win = _windows.ActivateWindow(windowId);
@@ -258,24 +282,21 @@ public sealed class InputService
         var (endX, endY) = MapWindowPointToScreen(win, toX, toY, screenshotId);
         EnsurePointBelongsToWindow(win, startX, startY);
 
+        _overlay.SetActionLabel(ActionLabelFormatter.FormatDrag());
         SmoothMoveMouse(startX, startY);
         Thread.Sleep(30);
         _overlay.ShowClickRipple(startX, startY);
         SendMouseFlags(NativeMethods.MOUSEEVENTF_LEFTDOWN);
         Thread.Sleep(35);
 
-        const int steps = 22;
+        var dragPoints = BezierMotion.GenerateDragPath(startX, startY, endX, endY, steps: 22, stepDelayMs: 11);
         try
         {
-            for (int i = 1; i <= steps; i++)
+            foreach (var pt in dragPoints)
             {
                 ThrowIfCancelled();
-                double t = (double)i / steps;
-                double eased = EaseInOutCubic(t);
-                int curX = (int)Math.Round(startX + (endX - startX) * eased);
-                int curY = (int)Math.Round(startY + (endY - startY) * eased);
-                MoveMouseAbsolute(curX, curY);
-                Thread.Sleep(11);
+                MoveMouseAbsolute(pt.X, pt.Y);
+                Thread.Sleep(pt.DelayMs);
             }
         }
         finally
@@ -284,6 +305,7 @@ public sealed class InputService
         }
 
         if (markStale) _state.MarkStale(windowId);
+        if (transitionToThinking) _overlay.SetThinking(immediate: false);
     }
 
     public void WaitCancelable(int milliseconds)
@@ -377,46 +399,14 @@ public sealed class InputService
             return;
         }
 
-        double dx = targetX - start.X;
-        double dy = targetY - start.Y;
-        double dist = Math.Sqrt(dx * dx + dy * dy);
-
-        if (dist < 4.0)
-        {
-            MoveMouseAbsolute(targetX, targetY);
-            return;
-        }
-
-        // Human-like adaptive glide: 140ms..320ms depending on distance, subtle arc via quadratic Bezier
-        double durationMs = Math.Clamp(120.0 + dist * 0.16, 140.0, 320.0);
-        int steps = Math.Clamp((int)Math.Round(durationMs / 10.0), 12, 32);
-        int stepDelayMs = Math.Max(6, (int)Math.Round(durationMs / steps));
-
-        // Slight perpendicular arc (capped at 22px) so motion feels natural instead of robotic straight line
-        double arcMagnitude = Math.Min(22.0, dist * 0.06);
-        double nx = -dy / dist;
-        double ny = dx / dist;
-        double ctrlX = (start.X + targetX) * 0.5 + nx * arcMagnitude;
-        double ctrlY = (start.Y + targetY) * 0.5 + ny * arcMagnitude;
-
-        for (int i = 1; i <= steps; i++)
+        var points = BezierMotion.GenerateGlidePath(start.X, start.Y, targetX, targetY);
+        foreach (var pt in points)
         {
             ThrowIfCancelled();
-            double t = EaseInOutCubic((double)i / steps);
-            double omt = 1.0 - t;
-
-            double px = omt * omt * start.X + 2.0 * omt * t * ctrlX + t * t * targetX;
-            double py = omt * omt * start.Y + 2.0 * omt * t * ctrlY + t * t * targetY;
-
-            MoveMouseAbsolute((int)Math.Round(px), (int)Math.Round(py));
-            if (i < steps) Thread.Sleep(stepDelayMs);
+            MoveMouseAbsolute(pt.X, pt.Y);
+            if (pt.DelayMs > 0) Thread.Sleep(pt.DelayMs);
         }
-
-        MoveMouseAbsolute(targetX, targetY);
     }
-
-    private static double EaseInOutCubic(double t) =>
-        t < 0.5 ? 4.0 * t * t * t : 1.0 - Math.Pow(-2.0 * t + 2.0, 3.0) / 2.0;
 
     private void MoveMouseAbsolute(int screenX, int screenY)
     {

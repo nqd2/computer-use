@@ -2,7 +2,9 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
-using WinComputerUse.McpServer.Models;
+using ComputerUse.Core.Abstractions;
+using ComputerUse.Core.Models;
+using ComputerUse.Core.Overlay;
 using WinComputerUse.McpServer.Native;
 
 namespace WinComputerUse.McpServer.Overlay;
@@ -45,6 +47,18 @@ public sealed class OverlayManager : IOverlayController
     {
         if (_disposed || _ctx == null) return;
         _ctx.InvokeOnUi(() => _ctx.ShowClickRipple(screenX, screenY));
+    }
+
+    public void SetActionLabel(string label)
+    {
+        if (_disposed || _ctx == null) return;
+        _ctx.InvokeOnUi(() => _ctx.SetActionLabel(label));
+    }
+
+    public void SetThinking(bool immediate = false)
+    {
+        if (_disposed || _ctx == null) return;
+        _ctx.InvokeOnUi(() => _ctx.SetThinking(immediate));
     }
 
     public void ResetCancellation()
@@ -98,8 +112,10 @@ public sealed class OverlayManager : IOverlayController
         private readonly ClickRippleForm _rippleForm;
         private readonly AgentCursorForm _cursorForm;
         private readonly System.Windows.Forms.Timer _idleTimer;
+        private readonly System.Windows.Forms.Timer _thinkingDelayTimer;
         private readonly NativeMethods.LowLevelKeyboardProc _hookProc;
         private nint _hookHandle = nint.Zero;
+        private Rectangle _lastTargetBounds;
         private bool _visible;
 
         public OverlayContext(Action onEscapePressed)
@@ -129,8 +145,15 @@ public sealed class OverlayManager : IOverlayController
 
             _hookProc = HookCallback;
 
-            _idleTimer = new System.Windows.Forms.Timer { Interval = 8000 };
+            _idleTimer = new System.Windows.Forms.Timer { Interval = 25000 };
             _idleTimer.Tick += (_, _) => HideOverlay();
+
+            _thinkingDelayTimer = new System.Windows.Forms.Timer { Interval = 400 };
+            _thinkingDelayTimer.Tick += (_, _) =>
+            {
+                _thinkingDelayTimer.Stop();
+                if (_visible) EnterThinkingState();
+            };
         }
 
         public void InvokeOnUi(Action action)
@@ -153,6 +176,7 @@ public sealed class OverlayManager : IOverlayController
         public void ShowForBounds(Rectangle bounds)
         {
             _idleTimer.Stop();
+            _lastTargetBounds = bounds;
 
             _borderForm.ShowForTargetBounds(bounds);
 
@@ -188,9 +212,59 @@ public sealed class OverlayManager : IOverlayController
             _rippleForm.TriggerClickAt(screenX, screenY);
         }
 
+        public void SetActionLabel(string label)
+        {
+            _thinkingDelayTimer.Stop();
+            if (_visible)
+            {
+                _idleTimer.Stop();
+                _idleTimer.Start();
+            }
+
+            var (fallbackX, fallbackY) = ResolveFallbackCursorPoint();
+            _cursorForm.SetActiveLabel(label, ensureVisible: _visible, fallbackX, fallbackY);
+        }
+
+        public void SetThinking(bool immediate)
+        {
+            if (!_visible) return;
+
+            _idleTimer.Stop();
+            _idleTimer.Start();
+            _thinkingDelayTimer.Stop();
+
+            if (immediate)
+            {
+                EnterThinkingState();
+            }
+            else
+            {
+                _thinkingDelayTimer.Start();
+            }
+        }
+
+        private void EnterThinkingState()
+        {
+            if (!_visible) return;
+            var (fallbackX, fallbackY) = ResolveFallbackCursorPoint();
+            _cursorForm.SetThinking(ActionLabelFormatter.ThinkingLabel, fallbackX, fallbackY);
+        }
+
+        private (int X, int Y) ResolveFallbackCursorPoint()
+        {
+            var pt = Cursor.Position;
+            if (!_lastTargetBounds.IsEmpty && !_lastTargetBounds.Contains(pt))
+            {
+                return (_lastTargetBounds.Left + _lastTargetBounds.Width / 2,
+                        _lastTargetBounds.Top + _lastTargetBounds.Height / 2);
+            }
+            return (pt.X, pt.Y);
+        }
+
         public void HideOverlay()
         {
             _idleTimer.Stop();
+            _thinkingDelayTimer.Stop();
             _visible = false;
             UninstallHook();
             _borderForm.HideOverlay();
@@ -203,6 +277,7 @@ public sealed class OverlayManager : IOverlayController
         {
             HideOverlay();
             _idleTimer.Dispose();
+            _thinkingDelayTimer.Dispose();
             _borderForm.Dispose();
             _pillForm.Dispose();
             _rippleForm.Dispose();
@@ -488,11 +563,28 @@ public sealed class OverlayManager : IOverlayController
 
     private sealed class AgentCursorForm : Form
     {
-        private const int CanvasSize = 64;
-        private const int TipOffsetX = 12;
-        private const int TipOffsetY = 10;
-        private readonly Bitmap _cursorBitmap;
+        private static readonly Color PillBg = Color.FromArgb(248, 245, 246, 248);       // #F5F6F8
+        private static readonly Color PillBorder = Color.FromArgb(22, 0, 0, 0);          // rgba(0,0,0,0.08)
+        private static readonly Color PillTextColor = Color.FromArgb(255, 85, 91, 100);  // #555B64
+        private static readonly Color ArrowOutline = Color.FromArgb(245, 26, 26, 26);    // #1A1A1A
+        private static readonly Color ArrowFill = Color.FromArgb(255, 255, 255, 255);    // #FFFFFF
+
+        private readonly System.Windows.Forms.Timer _spinnerTimer;
+        private int _spinnerFrame;
+        private bool _isThinking;
+        private string _label = ActionLabelFormatter.ThinkingLabel;
         private bool _isShown;
+        private int _screenX;
+        private int _screenY;
+        private bool _hasPosition;
+
+        // Cached active-mode bitmap so SmoothMoveMouse glides at 60fps with zero per-frame allocations
+        private Bitmap? _cachedActiveBitmap;
+        private string? _cachedLabel;
+        private bool _cachedFlipped;
+        private float _cachedScale;
+        private int _cachedHotspotX;
+        private int _cachedHotspotY;
 
         public bool IsShown => _isShown;
 
@@ -502,8 +594,19 @@ public sealed class OverlayManager : IOverlayController
             ShowInTaskbar = false;
             TopMost = true;
             StartPosition = FormStartPosition.Manual;
-            Size = new Size(CanvasSize, CanvasSize);
-            _cursorBitmap = RenderSoftBlackWhiteCursor();
+            Size = new Size(64, 64);
+
+            _spinnerTimer = new System.Windows.Forms.Timer { Interval = 50 };
+            _spinnerTimer.Tick += (_, _) =>
+            {
+                if (!_isShown || !_isThinking)
+                {
+                    _spinnerTimer.Stop();
+                    return;
+                }
+                _spinnerFrame = (_spinnerFrame + 1) % 18;
+                RenderAndPresent();
+            };
         }
 
         protected override bool ShowWithoutActivation => true;
@@ -522,77 +625,349 @@ public sealed class OverlayManager : IOverlayController
             }
         }
 
+        public void SetActiveLabel(string label, bool ensureVisible, int fallbackX, int fallbackY)
+        {
+            _isThinking = false;
+            _spinnerTimer.Stop();
+            _label = string.IsNullOrWhiteSpace(label) ? string.Empty : label;
+
+            if (!_hasPosition)
+            {
+                _screenX = fallbackX;
+                _screenY = fallbackY;
+                _hasPosition = true;
+            }
+
+            if (_isShown || ensureVisible)
+            {
+                EnsureShown();
+                RenderAndPresent();
+            }
+        }
+
+        public void SetThinking(string label, int fallbackX, int fallbackY)
+        {
+            _label = string.IsNullOrWhiteSpace(label) ? ActionLabelFormatter.ThinkingLabel : label;
+            _isThinking = true;
+
+            if (!_hasPosition)
+            {
+                _screenX = fallbackX;
+                _screenY = fallbackY;
+                _hasPosition = true;
+            }
+
+            EnsureShown();
+            RenderAndPresent();
+            if (!_spinnerTimer.Enabled)
+            {
+                _spinnerTimer.Start();
+            }
+        }
+
         public void MoveTo(int screenX, int screenY)
         {
-            int left = screenX - TipOffsetX;
-            int top = screenY - TipOffsetY;
-            if (!_isShown)
-            {
-                NativeMethods.ShowWindow(Handle, NativeMethods.SW_SHOWNOACTIVATE);
-                _isShown = true;
-            }
-            ApplyPerPixelBitmap(Handle, _cursorBitmap, left, top);
+            _screenX = screenX;
+            _screenY = screenY;
+            _hasPosition = true;
+
+            EnsureShown();
+            RenderAndPresent();
         }
 
         public void HideOverlay()
         {
+            _spinnerTimer.Stop();
+            _isThinking = false;
             if (!_isShown) return;
             NativeMethods.ShowWindow(Handle, NativeMethods.SW_HIDE);
             _isShown = false;
         }
 
-        private static Bitmap RenderSoftBlackWhiteCursor()
+        private void EnsureShown()
         {
-            var bmp = new Bitmap(CanvasSize, CanvasSize, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+            if (_isShown) return;
+            NativeMethods.ShowWindow(Handle, NativeMethods.SW_SHOWNOACTIVATE);
+            _isShown = true;
+        }
+
+        private float GetDpiScale()
+        {
+            float scale = DeviceDpi / 96f;
+            return scale < 1f ? 1f : scale;
+        }
+
+        private void RenderAndPresent()
+        {
+            float scale = GetDpiScale();
+            var screenBounds = Screen.FromPoint(new Point(_screenX, _screenY)).Bounds;
+
+            int shadowPad = (int)Math.Ceiling(8 * scale);
+            int iconW = (int)Math.Ceiling((_isThinking ? 16 : 16) * scale);
+            int iconH = (int)Math.Ceiling((_isThinking ? 16 : 22) * scale);
+            int gap = (int)Math.Ceiling(6 * scale);
+            int pillH = (int)Math.Ceiling(24 * scale);
+            int pillPadX = (int)Math.Ceiling(11 * scale);
+            int maxPillW = (int)Math.Ceiling(260 * scale);
+
+            bool hasLabel = !string.IsNullOrEmpty(_label);
+            int pillW = 0;
+            if (hasLabel)
+            {
+                pillW = MeasurePillWidth(_label, scale, pillPadX, maxPillW);
+            }
+
+            bool flipLeft = hasLabel && (_screenX + iconW + gap + pillW + shadowPad) > screenBounds.Right;
+
+            if (_isThinking)
+            {
+                using var bmp = RenderCompositeBitmap(isThinking: true, _spinnerFrame, _label, flipLeft, scale,
+                    shadowPad, iconW, iconH, gap, pillW, pillH, pillPadX, out int hotspotX, out int hotspotY);
+                PresentClamped(bmp, hotspotX, hotspotY, screenBounds);
+            }
+            else
+            {
+                if (_cachedActiveBitmap == null
+                    || _cachedLabel != _label
+                    || _cachedFlipped != flipLeft
+                    || Math.Abs(_cachedScale - scale) > 0.01f)
+                {
+                    _cachedActiveBitmap?.Dispose();
+                    _cachedActiveBitmap = RenderCompositeBitmap(isThinking: false, 0, _label, flipLeft, scale,
+                        shadowPad, iconW, iconH, gap, pillW, pillH, pillPadX, out _cachedHotspotX, out _cachedHotspotY);
+                    _cachedLabel = _label;
+                    _cachedFlipped = flipLeft;
+                    _cachedScale = scale;
+                }
+
+                PresentClamped(_cachedActiveBitmap, _cachedHotspotX, _cachedHotspotY, screenBounds);
+            }
+        }
+
+        private void PresentClamped(Bitmap bmp, int hotspotX, int hotspotY, Rectangle screenBounds)
+        {
+            int left = _screenX - hotspotX;
+            int top = _screenY - hotspotY;
+
+            int maxLeft = Math.Max(screenBounds.Left, screenBounds.Right - bmp.Width);
+            int maxTop = Math.Max(screenBounds.Top, screenBounds.Bottom - bmp.Height);
+            left = Math.Clamp(left, screenBounds.Left, maxLeft);
+            top = Math.Clamp(top, screenBounds.Top, maxTop);
+
+            ApplyPerPixelBitmap(Handle, bmp, left, top);
+        }
+
+        private static int MeasurePillWidth(string label, float scale, int pillPadX, int maxPillW)
+        {
+            using var measureBmp = new Bitmap(1, 1, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+            using var g = Graphics.FromImage(measureBmp);
+            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+            using var font = new Font("Segoe UI", 12.25f * scale, FontStyle.Regular, GraphicsUnit.Pixel);
+            var size = g.MeasureString(label, font, maxPillW, StringFormat.GenericTypographic);
+            int w = (int)Math.Ceiling(size.Width) + pillPadX * 2 + (int)Math.Ceiling(2 * scale);
+            return Math.Min(maxPillW, Math.Max((int)Math.Ceiling(40 * scale), w));
+        }
+
+        private static Bitmap RenderCompositeBitmap(
+            bool isThinking,
+            int spinnerFrame,
+            string label,
+            bool flipLeft,
+            float scale,
+            int shadowPad,
+            int iconW,
+            int iconH,
+            int gap,
+            int pillW,
+            int pillH,
+            int pillPadX,
+            out int hotspotX,
+            out int hotspotY)
+        {
+            bool hasLabel = !string.IsNullOrEmpty(label) && pillW > 0;
+            int contentW = hasLabel ? (iconW + gap + pillW) : iconW;
+            int contentH = Math.Max(iconH, hasLabel ? pillH : iconH);
+
+            int bmpW = contentW + shadowPad * 2;
+            int bmpH = contentH + shadowPad * 2;
+
+            var bmp = new Bitmap(bmpW, bmpH, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
             using var g = Graphics.FromImage(bmp);
             g.SmoothingMode = SmoothingMode.HighQuality;
             g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
             g.Clear(Color.Transparent);
 
-            // Slightly larger soft macOS-inspired arrow (~32px) so it stands out cleanly around/over system pointer
-            PointF[] pts =
-            {
-                new(TipOffsetX, TipOffsetY),
-                new(TipOffsetX, TipOffsetY + 29.0f),
-                new(TipOffsetX + 7.2f, TipOffsetY + 22.5f),
-                new(TipOffsetX + 12.8f, TipOffsetY + 33.5f),
-                new(TipOffsetX + 17.2f, TipOffsetY + 31.2f),
-                new(TipOffsetX + 11.6f, TipOffsetY + 20.2f),
-                new(TipOffsetX + 21.0f, TipOffsetY + 19.8f)
-            };
+            float iconX = (hasLabel && flipLeft) ? (shadowPad + pillW + gap) : shadowPad;
+            float iconY = shadowPad + (contentH - iconH) / 2f;
 
-            // Soft translucent drop shadow
-            using (var shadowPath = new GraphicsPath())
+            if (isThinking)
             {
-                var shadowPts = pts.Select(p => new PointF(p.X + 1.8f, p.Y + 2.8f)).ToArray();
-                shadowPath.AddPolygon(shadowPts);
-                using var shadowPen = new Pen(Color.FromArgb(75, 0, 0, 0), 5.5f) { LineJoin = LineJoin.Round };
-                using var shadowBrush = new SolidBrush(Color.FromArgb(65, 0, 0, 0));
-                g.DrawPath(shadowPen, shadowPath);
-                g.FillPath(shadowBrush, shadowPath);
+                DrawThinkingSpinner(g, iconX, iconY, iconW, iconH, spinnerFrame, scale);
+                hotspotX = (int)Math.Round(iconX + iconW / 2f);
+                hotspotY = (int)Math.Round(iconY + iconH / 2f);
+            }
+            else
+            {
+                DrawWhiteArrowCursor(g, iconX, iconY, scale);
+                hotspotX = (int)Math.Round(iconX);
+                hotspotY = (int)Math.Round(iconY);
             }
 
-            // Crisp soft white outer border + deep black core
-            using var path = new GraphicsPath();
-            path.AddPolygon(pts);
-            using var whiteOutline = new Pen(Color.FromArgb(250, 255, 255, 255), 4.4f) { LineJoin = LineJoin.Round };
-            using var blackFill = new SolidBrush(Color.FromArgb(250, 18, 20, 25));
-            g.DrawPath(whiteOutline, path);
-            g.FillPath(blackFill, path);
+            if (hasLabel)
+            {
+                float pillX = flipLeft ? shadowPad : (shadowPad + iconW + gap);
+                float pillY = shadowPad + (contentH - pillH) / 2f;
+                DrawActionPill(g, pillX, pillY, pillW, pillH, pillPadX, label, scale);
+            }
 
             return bmp;
         }
 
+        private static void DrawWhiteArrowCursor(Graphics g, float ox, float oy, float scale)
+        {
+            // Compact /browser-style white-filled pointer arrow with crisp dark charcoal outline (~20px tall at 100%)
+            PointF[] pts =
+            {
+                new(ox, oy),
+                new(ox, oy + 17.5f * scale),
+                new(ox + 4.4f * scale, oy + 13.6f * scale),
+                new(ox + 7.6f * scale, oy + 20.0f * scale),
+                new(ox + 10.1f * scale, oy + 18.7f * scale),
+                new(ox + 6.9f * scale, oy + 12.3f * scale),
+                new(ox + 12.6f * scale, oy + 12.0f * scale)
+            };
+
+            // Subtle soft drop shadow
+            using (var shadowPath = new GraphicsPath())
+            {
+                var shadowPts = new PointF[pts.Length];
+                for (int i = 0; i < pts.Length; i++)
+                {
+                    shadowPts[i] = new PointF(pts[i].X + 1.2f * scale, pts[i].Y + 2.0f * scale);
+                }
+                shadowPath.AddPolygon(shadowPts);
+                using var shadowPen = new Pen(Color.FromArgb(55, 0, 0, 0), 2.4f * scale) { LineJoin = LineJoin.Round };
+                using var shadowBrush = new SolidBrush(Color.FromArgb(45, 0, 0, 0));
+                g.DrawPath(shadowPen, shadowPath);
+                g.FillPath(shadowBrush, shadowPath);
+            }
+
+            using var path = new GraphicsPath();
+            path.AddPolygon(pts);
+            using var outlinePen = new Pen(ArrowOutline, 1.6f * scale) { LineJoin = LineJoin.Round };
+            using var fillBrush = new SolidBrush(ArrowFill);
+            g.DrawPath(outlinePen, path);
+            g.FillPath(fillBrush, path);
+        }
+
+        private static void DrawThinkingSpinner(Graphics g, float ox, float oy, float boxW, float boxH, int frame, float scale)
+        {
+            // 2x2 pulsing circular dot grid matching /browser Thinking spinner
+            float dotDia = 4.5f * scale;
+            float dotGap = 3.5f * scale;
+            float gridSize = dotDia * 2f + dotGap;
+            float startX = ox + (boxW - gridSize) / 2f;
+            float startY = oy + (boxH - gridSize) / 2f;
+
+            // Clockwise order: top-left, top-right, bottom-right, bottom-left
+            (float cx, float cy)[] centers =
+            {
+                (startX, startY),
+                (startX + dotDia + dotGap, startY),
+                (startX + dotDia + dotGap, startY + dotDia + dotGap),
+                (startX, startY + dotDia + dotGap)
+            };
+
+            float theta = (frame / 18f) * MathF.PI * 2f;
+            float haloPad = 0.85f * scale;
+
+            using var haloBrush = new SolidBrush(Color.FromArgb(65, 0, 0, 0));
+            for (int i = 0; i < 4; i++)
+            {
+                float wave = 0.5f + 0.5f * MathF.Cos(theta - i * (MathF.PI / 2f));
+                float t = MathF.Pow(wave, 1.4f);
+
+                // Interpolate between dim #3A3F47 (58, 63, 71) and bright #E8EAED (232, 234, 237)
+                int r = (int)MathF.Round(58f + (232f - 58f) * t);
+                int gr = (int)MathF.Round(63f + (234f - 63f) * t);
+                int b = (int)MathF.Round(71f + (237f - 71f) * t);
+                int a = (int)MathF.Round(215f + 40f * t);
+
+                float x = centers[i].cx;
+                float y = centers[i].cy;
+                g.FillEllipse(haloBrush, x - haloPad, y - haloPad, dotDia + haloPad * 2f, dotDia + haloPad * 2f);
+                using var dotBrush = new SolidBrush(Color.FromArgb(a, r, gr, b));
+                g.FillEllipse(dotBrush, x, y, dotDia, dotDia);
+            }
+        }
+
+        private static void DrawActionPill(Graphics g, float x, float y, float w, float h, int padX, string text, float scale)
+        {
+            float radius = h / 2f;
+
+            // Multi-pass soft drop shadow
+            (float dy, float inflate, int alpha)[] shadowPasses =
+            {
+                (3.0f * scale, 2.2f * scale, 10),
+                (2.0f * scale, 1.2f * scale, 18),
+                (1.0f * scale, 0.4f * scale, 24)
+            };
+
+            foreach (var (dy, inflate, alpha) in shadowPasses)
+            {
+                using var sp = CreateCapsulePath(x - inflate, y + dy - inflate * 0.5f, w + inflate * 2f, h + inflate, radius + inflate * 0.5f);
+                using var sb = new SolidBrush(Color.FromArgb(alpha, 0, 0, 0));
+                g.FillPath(sb, sp);
+            }
+
+            using var pillPath = CreateCapsulePath(x, y, w, h, radius);
+            using var bgBrush = new SolidBrush(PillBg);
+            using var borderPen = new Pen(PillBorder, 1f);
+            g.FillPath(bgBrush, pillPath);
+            g.DrawPath(borderPen, pillPath);
+
+            using var font = new Font("Segoe UI", 12.25f * scale, FontStyle.Regular, GraphicsUnit.Pixel);
+            using var textBrush = new SolidBrush(PillTextColor);
+            using var sf = new StringFormat(StringFormat.GenericTypographic)
+            {
+                Trimming = StringTrimming.EllipsisCharacter,
+                FormatFlags = StringFormatFlags.NoWrap,
+                LineAlignment = StringAlignment.Center
+            };
+
+            var textRect = new RectangleF(x + padX, y, Math.Max(1f, w - padX * 2f), h);
+            g.DrawString(text, font, textBrush, textRect, sf);
+        }
+
+        private static GraphicsPath CreateCapsulePath(float x, float y, float w, float h, float radius)
+        {
+            float d = Math.Min(radius * 2f, Math.Min(w, h));
+            var path = new GraphicsPath();
+            path.AddArc(x, y, d, d, 180, 90);
+            path.AddArc(x + w - d, y, d, d, 270, 90);
+            path.AddArc(x + w - d, y + h - d, d, d, 0, 90);
+            path.AddArc(x, y + h - d, d, d, 90, 90);
+            path.CloseFigure();
+            return path;
+        }
+
         protected override void Dispose(bool disposing)
         {
-            if (disposing) _cursorBitmap.Dispose();
+            if (disposing)
+            {
+                _spinnerTimer.Stop();
+                _spinnerTimer.Dispose();
+                _cachedActiveBitmap?.Dispose();
+                _cachedActiveBitmap = null;
+            }
             base.Dispose(disposing);
         }
     }
 
     private sealed class ClickRippleForm : Form
     {
-        private const int CanvasSize = 128;
+        private const int CanvasSize = 96;
         private readonly System.Windows.Forms.Timer _animTimer;
         private int _frame;
         private int _totalFrames = 18;
@@ -643,14 +1018,14 @@ public sealed class OverlayManager : IOverlayController
         public void TriggerIntroAt(int screenX, int screenY)
         {
             _isIntro = true;
-            _totalFrames = 28; // ~450ms soft fade-away intro ripple
+            _totalFrames = 24; // ~384ms refined compact dual-ring intro ripple
             StartAt(screenX, screenY);
         }
 
         public void TriggerClickAt(int screenX, int screenY)
         {
             _isIntro = false;
-            _totalFrames = 18; // ~290ms crisp click ripple
+            _totalFrames = 18; // ~288ms compact /browser-style dual-ring click ripple
             StartAt(screenX, screenY);
         }
 
@@ -683,6 +1058,7 @@ public sealed class OverlayManager : IOverlayController
             // Ease-out cubic for expansion & smooth fade-away
             float eased = 1f - (float)Math.Pow(1f - p, 3);
             float fade = (float)Math.Pow(1f - p, 1.6);
+            float scale = Math.Max(1f, DeviceDpi / 96f);
 
             using var bmp = new Bitmap(CanvasSize, CanvasSize, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
             using (var g = Graphics.FromImage(bmp))
@@ -695,46 +1071,54 @@ public sealed class OverlayManager : IOverlayController
 
                 if (_isIntro)
                 {
-                    // Soft double-ring intro ripple (subtle glow fill + white/sky outer halo fading away)
-                    float outerR = 8f + eased * 40f;
-                    int fillAlpha = (int)(50 * fade);
+                    // Refined compact dual-ring intro ripple (~18px max logical radius, #4A89DC/#5B9BF8 + delicate white accent)
+                    float outerR = (5f + eased * 13f) * scale;
+                    int fillAlpha = (int)(40 * fade);
                     if (fillAlpha > 1)
                     {
-                        using var fillBrush = new SolidBrush(Color.FromArgb(fillAlpha, 51, 156, 255));
-                        g.FillEllipse(fillBrush, cx - outerR, cy - outerR, outerR * 2, outerR * 2);
+                        using var fillBrush = new SolidBrush(Color.FromArgb(fillAlpha, 74, 137, 220));
+                        g.FillEllipse(fillBrush, cx - outerR, cy - outerR, outerR * 2f, outerR * 2f);
                     }
 
-                    int outerAlpha = (int)(195 * fade);
+                    int outerAlpha = (int)(140 * fade);
                     if (outerAlpha > 1)
                     {
-                        using var outerPen = new Pen(Color.FromArgb(outerAlpha, 255, 255, 255), 2.5f * (1f - p * 0.45f));
-                        g.DrawEllipse(outerPen, cx - outerR, cy - outerR, outerR * 2, outerR * 2);
+                        using var outerPen = new Pen(Color.FromArgb(outerAlpha, 255, 255, 255), Math.Max(1.0f, (1.8f - 0.6f * p) * scale));
+                        g.DrawEllipse(outerPen, cx - outerR, cy - outerR, outerR * 2f, outerR * 2f);
                     }
 
-                    float innerR = 4f + eased * 24f;
-                    int innerAlpha = (int)(160 * fade);
+                    float innerR = (3f + eased * 9f) * scale;
+                    int innerAlpha = (int)(185 * fade);
                     if (innerAlpha > 1)
                     {
-                        using var innerPen = new Pen(Color.FromArgb(innerAlpha, 51, 156, 255), 2.0f);
-                        g.DrawEllipse(innerPen, cx - innerR, cy - innerR, innerR * 2, innerR * 2);
+                        using var innerPen = new Pen(Color.FromArgb(innerAlpha, 91, 155, 248), Math.Max(1.0f, (1.5f - 0.4f * p) * scale));
+                        g.DrawEllipse(innerPen, cx - innerR, cy - innerR, innerR * 2f, innerR * 2f);
                     }
                 }
                 else
                 {
-                    // Crisp click ripple
-                    float r = 6f + eased * 28f;
+                    // Compact /browser-style dual-ring soft blue click ripple (#4A89DC outer 5->14px, #5B9BF8 inner 3->8.5px)
+                    float outerR = (5f + eased * 9f) * scale;
                     int fillAlpha = (int)(45 * fade);
                     if (fillAlpha > 1)
                     {
-                        using var fillBrush = new SolidBrush(Color.FromArgb(fillAlpha, 51, 156, 255));
-                        g.FillEllipse(fillBrush, cx - r, cy - r, r * 2, r * 2);
+                        using var fillBrush = new SolidBrush(Color.FromArgb(fillAlpha, 74, 137, 220));
+                        g.FillEllipse(fillBrush, cx - outerR, cy - outerR, outerR * 2f, outerR * 2f);
                     }
 
-                    int ringAlpha = (int)(220 * fade);
-                    if (ringAlpha > 1)
+                    int outerAlpha = (int)(175 * fade);
+                    if (outerAlpha > 1)
                     {
-                        using var pen = new Pen(Color.FromArgb(ringAlpha, 51, 156, 255), Math.Max(1.4f, 3.2f * (1f - p * 0.5f)));
-                        g.DrawEllipse(pen, cx - r, cy - r, r * 2, r * 2);
+                        using var outerPen = new Pen(Color.FromArgb(outerAlpha, 74, 137, 220), Math.Max(1.0f, (1.8f - 0.6f * p) * scale));
+                        g.DrawEllipse(outerPen, cx - outerR, cy - outerR, outerR * 2f, outerR * 2f);
+                    }
+
+                    float innerR = (3f + eased * 5.5f) * scale;
+                    int innerAlpha = (int)(205 * fade);
+                    if (innerAlpha > 1)
+                    {
+                        using var innerPen = new Pen(Color.FromArgb(innerAlpha, 91, 155, 248), Math.Max(0.9f, (1.5f - 0.5f * p) * scale));
+                        g.DrawEllipse(innerPen, cx - innerR, cy - innerR, innerR * 2f, innerR * 2f);
                     }
                 }
             }

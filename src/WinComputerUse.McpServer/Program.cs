@@ -1,9 +1,9 @@
 using System.Text;
-using WinComputerUse.McpServer.Mcp;
+using ComputerUse.Core.Mcp;
+using ComputerUse.Core.State;
 using WinComputerUse.McpServer.Overlay;
 using WinComputerUse.McpServer.Safety;
 using WinComputerUse.McpServer.Services;
-using WinComputerUse.McpServer.State;
 
 namespace WinComputerUse.McpServer;
 

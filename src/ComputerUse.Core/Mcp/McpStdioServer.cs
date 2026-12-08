@@ -1,25 +1,32 @@
-using System.IO;
-using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
-namespace WinComputerUse.McpServer.Mcp;
+namespace ComputerUse.Core.Mcp;
 
 public sealed class McpStdioServer
 {
-    private const string ServerName = "win-computer-use";
-    private const string ServerVersion = "0.1.0";
+    public const string DefaultServerName = "win-computer-use";
+    public const string DefaultServerVersion = "0.2.0";
     private const string ProtocolVersion = "2024-11-05";
 
     private readonly ToolDispatcher _dispatcher;
     private readonly TextReader _input;
     private readonly TextWriter _output;
+    private readonly string _serverName;
+    private readonly string _serverVersion;
 
-    public McpStdioServer(ToolDispatcher dispatcher, TextReader? input = null, TextWriter? output = null)
+    public McpStdioServer(
+        ToolDispatcher dispatcher,
+        TextReader? input = null,
+        TextWriter? output = null,
+        string serverName = DefaultServerName,
+        string serverVersion = DefaultServerVersion)
     {
         _dispatcher = dispatcher;
         _input = input ?? Console.In;
         _output = output ?? Console.Out;
+        _serverName = serverName;
+        _serverVersion = serverVersion;
     }
 
     public async Task RunAsync(CancellationToken ct = default)
@@ -84,8 +91,8 @@ public sealed class McpStdioServer
                     },
                     ["serverInfo"] = new JsonObject
                     {
-                        ["name"] = ServerName,
-                        ["version"] = ServerVersion
+                        ["name"] = _serverName,
+                        ["version"] = _serverVersion
                     }
                 }),
                 "ping" => MakeResult(id, new JsonObject()),

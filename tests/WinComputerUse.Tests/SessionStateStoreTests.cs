@@ -1,5 +1,5 @@
-using WinComputerUse.McpServer.Models;
-using WinComputerUse.McpServer.State;
+using ComputerUse.Core.Models;
+using ComputerUse.Core.State;
 using Xunit;
 
 namespace WinComputerUse.Tests;

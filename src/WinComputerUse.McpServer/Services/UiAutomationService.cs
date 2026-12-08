@@ -1,10 +1,11 @@
 using System.Text;
 using System.Windows.Automation;
-using WinComputerUse.McpServer.Models;
+using ComputerUse.Core.Abstractions;
+using ComputerUse.Core.Models;
 
 namespace WinComputerUse.McpServer.Services;
 
-public sealed class UiAutomationService
+public sealed class UiAutomationService : IAccessibilityService
 {
     private const int MaxNodes = 350;
     private const int MaxDepth = 10;
@@ -152,7 +153,7 @@ public sealed class UiAutomationService
                     IsEnabled: cur.IsEnabled,
                     HasFocus: isFocused,
                     SecondaryActions: secondaryActions,
-                    Element: el
+                    NativeElement: el
                 );
                 elements[idx] = indexed;
 
@@ -191,12 +192,12 @@ public sealed class UiAutomationService
 
     public void SetValue(IndexedElement target, string value)
     {
-        if (target.Element == null)
+        if (target.NativeElement is not AutomationElement el)
         {
             throw new InvalidOperationException($"Element index {target.Index} no longer holds a live UIA reference. Refresh get_window_state.");
         }
 
-        if (target.Element.TryGetCurrentPattern(ValuePattern.Pattern, out var patObj) && patObj is ValuePattern valuePat)
+        if (el.TryGetCurrentPattern(ValuePattern.Pattern, out var patObj) && patObj is ValuePattern valuePat)
         {
             if (valuePat.Current.IsReadOnly)
             {
@@ -211,12 +212,11 @@ public sealed class UiAutomationService
 
     public void PerformSecondaryAction(IndexedElement target, string action)
     {
-        if (target.Element == null)
+        if (target.NativeElement is not AutomationElement el)
         {
             throw new InvalidOperationException($"Element index {target.Index} no longer holds a live UIA reference. Refresh get_window_state.");
         }
 
-        var el = target.Element;
         string normalized = action.Trim();
 
         if (normalized.Equals("Expand", StringComparison.OrdinalIgnoreCase) &&

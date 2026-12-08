@@ -14,6 +14,7 @@
     <PackageReference Include="xunit.runner.visualstudio" Version="4.0.1" />
   </ItemGroup>
   <ItemGroup>
+    <ProjectReference Include="..\..\src\ComputerUse.Core\ComputerUse.Core.csproj" />
     <ProjectReference Include="..\..\src\WinComputerUse.McpServer\WinComputerUse.McpServer.csproj" />
   </ItemGroup>
 </Project>

@@ -1,6 +1,6 @@
-using WinComputerUse.McpServer.Models;
+using ComputerUse.Core.Models;
 
-namespace WinComputerUse.McpServer.Overlay;
+namespace ComputerUse.Core.Abstractions;
 
 public interface IOverlayController : IDisposable
 {
@@ -8,6 +8,8 @@ public interface IOverlayController : IDisposable
     void ShowForWindow(WindowDetails window);
     void UpdateCursorPosition(int screenX, int screenY);
     void ShowClickRipple(int screenX, int screenY);
+    void SetActionLabel(string label);
+    void SetThinking(bool immediate = false);
     void ResetCancellation();
     void Hide();
 }

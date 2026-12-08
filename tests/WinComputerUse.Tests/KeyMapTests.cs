@@ -1,4 +1,4 @@
-using WinComputerUse.McpServer.Services;
+using ComputerUse.Core.Services;
 using Xunit;
 
 namespace WinComputerUse.Tests;

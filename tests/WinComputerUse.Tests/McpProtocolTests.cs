@@ -1,32 +1,20 @@
 using System.Text.Json.Nodes;
-using WinComputerUse.McpServer.Mcp;
-using WinComputerUse.McpServer.Models;
-using WinComputerUse.McpServer.Overlay;
+using ComputerUse.Core.Mcp;
+using ComputerUse.Core.Overlay;
+using ComputerUse.Core.State;
 using WinComputerUse.McpServer.Safety;
 using WinComputerUse.McpServer.Services;
-using WinComputerUse.McpServer.State;
 using Xunit;
 
 namespace WinComputerUse.Tests;
 
 public sealed class McpProtocolTests
 {
-    private sealed class NoopOverlay : IOverlayController
-    {
-        public bool IsCancelled { get; set; }
-        public void ShowForWindow(WindowDetails window) { }
-        public void UpdateCursorPosition(int screenX, int screenY) { }
-        public void ShowClickRipple(int screenX, int screenY) { }
-        public void ResetCancellation() => IsCancelled = false;
-        public void Hide() { }
-        public void Dispose() { }
-    }
-
     private static McpStdioServer CreateServer()
     {
         var safety = new SafetyGuard();
         var state = new SessionStateStore();
-        var overlay = new NoopOverlay();
+        var overlay = new NoopOverlayController();
         var winMgr = new WindowManager(safety);
         var cap = new WindowCaptureService();
         var uia = new UiAutomationService();

@@ -1,12 +1,11 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using WinComputerUse.McpServer.Models;
-using WinComputerUse.McpServer.Overlay;
-using WinComputerUse.McpServer.Safety;
-using WinComputerUse.McpServer.Services;
-using WinComputerUse.McpServer.State;
+using ComputerUse.Core.Abstractions;
+using ComputerUse.Core.Models;
+using ComputerUse.Core.Overlay;
+using ComputerUse.Core.State;
 
-namespace WinComputerUse.McpServer.Mcp;
+namespace ComputerUse.Core.Mcp;
 
 public sealed class ToolDispatcher
 {
@@ -16,24 +15,24 @@ public sealed class ToolDispatcher
         DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull
     };
 
-    private readonly WindowManager _windows;
-    private readonly WindowCaptureService _capture;
-    private readonly UiAutomationService _uia;
-    private readonly InputService _input;
+    private readonly IWindowManager _windows;
+    private readonly IWindowCaptureService _capture;
+    private readonly IAccessibilityService _accessibility;
+    private readonly IInputService _input;
     private readonly SessionStateStore _state;
     private readonly IOverlayController _overlay;
 
     public ToolDispatcher(
-        WindowManager windows,
-        WindowCaptureService capture,
-        UiAutomationService uia,
-        InputService input,
+        IWindowManager windows,
+        IWindowCaptureService capture,
+        IAccessibilityService accessibility,
+        IInputService input,
         SessionStateStore state,
         IOverlayController overlay)
     {
         _windows = windows;
         _capture = capture;
-        _uia = uia;
+        _accessibility = accessibility;
         _input = input;
         _state = state;
         _overlay = overlay;
@@ -216,6 +215,7 @@ public sealed class ToolDispatcher
         long wid = ReqLong(args, "window_id");
         var details = _windows.ActivateWindow(wid);
         _overlay.ShowForWindow(details);
+        _overlay.SetThinking(immediate: true);
         return OkJson(details.ToRef());
     }
 
@@ -238,7 +238,7 @@ public sealed class ToolDispatcher
         var elements = new Dictionary<int, IndexedElement>();
         if (includeText)
         {
-            var uiaResult = _uia.CaptureAccessibility(wid);
+            var uiaResult = _accessibility.CaptureAccessibility(wid);
             accessibility = uiaResult.State;
             elements = uiaResult.Elements;
         }
@@ -257,6 +257,7 @@ public sealed class ToolDispatcher
             IsStale: false
         );
         _state.SaveSnapshot(snapshot);
+        _overlay.SetThinking(immediate: true);
 
         var content = new JsonArray();
         if (captured != null)
@@ -373,8 +374,10 @@ public sealed class ToolDispatcher
             throw new InvalidOperationException($"Element index {elementIndex} is unavailable or stale. Refresh with get_window_state(include_text: true).");
         }
 
-        _uia.SetValue(el, value);
+        _overlay.SetActionLabel(ActionLabelFormatter.FormatSetValue(el.Name, value));
+        _accessibility.SetValue(el, value);
         _state.MarkStale(wid);
+        _overlay.SetThinking(immediate: false);
         return OkText($"Set value on element [{elementIndex}]. Call get_window_state to verify.");
     }
 
@@ -394,8 +397,10 @@ public sealed class ToolDispatcher
             throw new InvalidOperationException($"Element index {elementIndex} is unavailable or stale. Refresh with get_window_state(include_text: true).");
         }
 
-        _uia.PerformSecondaryAction(el, action);
+        _overlay.SetActionLabel(ActionLabelFormatter.FormatSecondaryAction(action, el.Name));
+        _accessibility.PerformSecondaryAction(el, action);
         _state.MarkStale(wid);
+        _overlay.SetThinking(immediate: false);
         return OkText($"Performed '{action}' on element [{elementIndex}]. Call get_window_state to verify.");
     }
 
@@ -435,7 +440,8 @@ public sealed class ToolDispatcher
                             OptString(step, "screenshot_id"),
                             OptString(step, "mouse_button") ?? "left",
                             OptInt(step, "click_count") ?? 1,
-                            markStale: false);
+                            markStale: false,
+                            transitionToThinking: false);
                         break;
                     case "move_mouse":
                         _input.MoveMouse(
@@ -443,13 +449,14 @@ public sealed class ToolDispatcher
                             OptInt(step, "element_index"),
                             OptDouble(step, "x"),
                             OptDouble(step, "y"),
-                            OptString(step, "screenshot_id"));
+                            OptString(step, "screenshot_id"),
+                            transitionToThinking: false);
                         break;
                     case "type_text":
-                        _input.TypeText(wid, ReqString(step, "text"), markStale: false);
+                        _input.TypeText(wid, ReqString(step, "text"), markStale: false, transitionToThinking: false);
                         break;
                     case "press_key":
-                        _input.PressKey(wid, ReqString(step, "key"), markStale: false);
+                        _input.PressKey(wid, ReqString(step, "key"), markStale: false, transitionToThinking: false);
                         break;
                     case "scroll":
                         _input.Scroll(
@@ -459,7 +466,8 @@ public sealed class ToolDispatcher
                             OptInt(step, "scroll_x") ?? 0,
                             OptInt(step, "scroll_y") ?? 0,
                             OptString(step, "screenshot_id"),
-                            markStale: false);
+                            markStale: false,
+                            transitionToThinking: false);
                         break;
                     case "drag":
                         _input.Drag(
@@ -469,7 +477,8 @@ public sealed class ToolDispatcher
                             ReqDouble(step, "to_x"),
                             ReqDouble(step, "to_y"),
                             OptString(step, "screenshot_id"),
-                            markStale: false);
+                            markStale: false,
+                            transitionToThinking: false);
                         break;
                     case "wait":
                         _input.WaitCancelable(OptInt(step, "ms") ?? 150);
@@ -490,6 +499,7 @@ public sealed class ToolDispatcher
             if (executed > 0)
             {
                 _input.MarkWindowStale(wid);
+                _overlay.SetThinking(immediate: false);
             }
         }
 

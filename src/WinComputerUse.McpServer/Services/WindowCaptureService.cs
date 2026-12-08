@@ -8,13 +8,14 @@ using Windows.Graphics.DirectX;
 using Windows.Graphics.DirectX.Direct3D11;
 using Windows.Graphics.Imaging;
 using Windows.Storage.Streams;
-using WinComputerUse.McpServer.Models;
+using ComputerUse.Core.Abstractions;
+using ComputerUse.Core.Models;
 using WinComputerUse.McpServer.Native;
 using WinRT;
 
 namespace WinComputerUse.McpServer.Services;
 
-public sealed class WindowCaptureService
+public sealed class WindowCaptureService : IWindowCaptureService
 {
     private const int MaxDimension = 1920;
 

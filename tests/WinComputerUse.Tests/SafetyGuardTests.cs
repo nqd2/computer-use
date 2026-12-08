@@ -1,4 +1,4 @@
-using WinComputerUse.McpServer.Models;
+using ComputerUse.Core.Models;
 using WinComputerUse.McpServer.Safety;
 using Xunit;
 

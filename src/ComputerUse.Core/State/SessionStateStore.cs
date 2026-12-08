@@ -1,7 +1,7 @@
 using System.Collections.Concurrent;
-using WinComputerUse.McpServer.Models;
+using ComputerUse.Core.Models;
 
-namespace WinComputerUse.McpServer.State;
+namespace ComputerUse.Core.State;
 
 public sealed class SessionStateStore
 {

@@ -1,16 +1,16 @@
 using System.Diagnostics;
 using System.IO;
-using WinComputerUse.McpServer.Models;
+using ComputerUse.Core.Abstractions;
+using ComputerUse.Core.Models;
 using WinComputerUse.McpServer.Native;
-using WinComputerUse.McpServer.Safety;
 
 namespace WinComputerUse.McpServer.Services;
 
-public sealed class WindowManager
+public sealed class WindowManager : IWindowManager
 {
-    private readonly SafetyGuard _safety;
+    private readonly ISafetyGuard _safety;
 
-    public WindowManager(SafetyGuard safety)
+    public WindowManager(ISafetyGuard safety)
     {
         _safety = safety;
     }

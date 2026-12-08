@@ -13,4 +13,7 @@
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
   </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\ComputerUse.Core\ComputerUse.Core.csproj" />
+  </ItemGroup>
 </Project>

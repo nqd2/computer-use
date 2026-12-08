@@ -1,7 +1,17 @@
 using System.Text.Json.Serialization;
-using System.Windows.Automation;
 
-namespace WinComputerUse.McpServer.Models;
+namespace ComputerUse.Core.Models;
+
+public sealed class SafetyViolationException : Exception
+{
+    public SafetyViolationException(string message) : base(message) { }
+}
+
+public sealed class UserCancelledException : Exception
+{
+    public UserCancelledException(string message = "USER_CANCELLED: The user pressed Escape to cancel computer use. Stop issuing further app input and inform the user.")
+        : base(message) { }
+}
 
 public sealed record WindowRef(
     [property: JsonPropertyName("id")] long Id,
@@ -72,7 +82,7 @@ public sealed record IndexedElement(
     bool IsEnabled,
     bool HasFocus,
     List<string> SecondaryActions,
-    AutomationElement? Element
+    object? NativeElement = null
 );
 
 public sealed record WindowSnapshot(
