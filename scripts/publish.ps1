@@ -15,9 +15,14 @@ if ($LASTEXITCODE -ne 0) {
     throw "dotnet publish failed with exit code $LASTEXITCODE"
 }
 
-$logoSrc = Join-Path $repoRoot "assets\logo.svg"
-if (Test-Path $logoSrc) {
-    Copy-Item $logoSrc (Join-Path $pluginAssetsDir "logo.svg") -Force
+$logoPngSrc = Join-Path $repoRoot "assets\logo.png"
+if (Test-Path $logoPngSrc) {
+    Copy-Item $logoPngSrc (Join-Path $pluginAssetsDir "logo.png") -Force
+}
+
+$logoSvgSrc = Join-Path $repoRoot "assets\logo.svg"
+if (Test-Path $logoSvgSrc) {
+    Copy-Item $logoSvgSrc (Join-Path $pluginAssetsDir "logo.svg") -Force
 }
 
 $heroSrc = Join-Path $repoRoot "assets\hero.jpg"
